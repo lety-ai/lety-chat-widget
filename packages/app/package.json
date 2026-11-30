@@ -9,7 +9,7 @@
     "dev": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "lint": "echo \"TODO: eslint\" && exit 0",
-    "test": "echo \"TODO: tests\" && exit 0"
+    "test": "node --test 'test/*.test.ts'"
   },
   "dependencies": {
     "socket.io-client": "^4.8.1"

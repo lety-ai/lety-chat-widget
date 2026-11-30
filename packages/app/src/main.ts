@@ -1,8 +1,16 @@
 import { io, Socket } from 'socket.io-client';
 
 import { API_BASE, createSession, fetchConfig, resolveEmbedOrigin } from './api';
+import { extractAttachment, visibleText } from './attachments';
 import { playNotificationSound } from './sound';
-import { Bootstrap, ChatMessage, ChatRole, DisplayConfig, MessageAck } from './types';
+import {
+  Bootstrap,
+  ChatAttachment,
+  ChatMessage,
+  ChatRole,
+  DisplayConfig,
+  MessageAck,
+} from './types';
 
 const params = new URLSearchParams(location.search);
 const widgetId = params.get('widgetId') ?? '';
@@ -89,6 +97,17 @@ const renderShell = () => {
     .lety-msg.agent { align-self:flex-start; background:#f1f1f3; color:var(--lety-text); border-bottom-left-radius:4px; }
     .lety-msg.system { align-self:center; background:#fef2f2; color:#b91c1c; font-size:12px; }
     .lety-msg.sending { opacity:.6; }
+    .lety-msg.has-attachment { padding:6px; display:flex; flex-direction:column; gap:6px; }
+    .lety-caption { padding:0 6px 2px; }
+    .lety-attachment-image { display:block; }
+    .lety-attachment-image img, .lety-attachment-video { display:block; max-width:100%; max-height:240px; border-radius:10px; }
+    .lety-attachment-video { background:#000; }
+    .lety-attachment-audio { display:block; max-width:100%; }
+    .lety-attachment-doc { display:flex; align-items:center; gap:8px; min-width:0; padding:6px 8px; border:1px solid #e2e2e6; border-radius:10px; background:#fff; color:var(--lety-text); text-decoration:none; }
+    .lety-attachment-doc:hover { border-color:var(--lety-primary); }
+    .lety-doc-icon { flex-shrink:0; width:28px; height:28px; border-radius:8px; background:#f1f1f3; color:var(--lety-primary); display:flex; align-items:center; justify-content:center; }
+    .lety-doc-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+    .lety-doc-action { flex-shrink:0; color:var(--lety-primary); display:flex; }
     .lety-failed { align-self:flex-end; max-width:80%; display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
     .lety-failed .lety-msg { max-width:100%; opacity:.6; }
     .lety-retry { border:none; background:none; padding:0; font:inherit; font-size:11px; color:#b91c1c; cursor:pointer; }
@@ -171,10 +190,90 @@ const applyConfig = (cfg: DisplayConfig) => {
   render();
 };
 
+const FILE_ICON =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+const DOWNLOAD_ICON =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+
+const scrollToEnd = () => {
+  if (els.messages) els.messages.scrollTop = els.messages.scrollHeight;
+};
+
+const icon = (className: string, svg: string): HTMLSpanElement => {
+  const span = document.createElement('span');
+  span.className = className;
+  span.innerHTML = svg;
+  return span;
+};
+
+const createAttachmentNode = (attachment: ChatAttachment): HTMLElement => {
+  if (attachment.type === 'image') {
+    const link = document.createElement('a');
+    link.className = 'lety-attachment-image';
+    link.href = attachment.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const image = document.createElement('img');
+    image.src = attachment.url;
+    image.alt = attachment.name;
+    // The bubble grows once the image loads: keep the newest message in view.
+    image.addEventListener('load', scrollToEnd);
+    link.append(image);
+    return link;
+  }
+  if (attachment.type === 'video' || attachment.type === 'audio') {
+    const media = document.createElement(attachment.type);
+    media.className = `lety-attachment-${attachment.type}`;
+    media.src = attachment.url;
+    media.controls = true;
+    media.preload = 'metadata';
+    if (media instanceof HTMLVideoElement) {
+      media.playsInline = true;
+      media.addEventListener('loadedmetadata', scrollToEnd);
+    }
+    return media;
+  }
+  const link = document.createElement('a');
+  link.className = 'lety-attachment-doc';
+  link.href = attachment.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.title = attachment.name;
+  const name = document.createElement('span');
+  name.className = 'lety-doc-name';
+  name.textContent = attachment.name;
+  link.append(icon('lety-doc-icon', FILE_ICON), name, icon('lety-doc-action', DOWNLOAD_ICON));
+  return link;
+};
+
+// Every render rebuilds the list: each message keeps its file's node, so a video
+// playing when a new message arrives goes on playing instead of starting over. By
+// message, not by link: the same file sent twice can carry the same signed link.
+const attachmentNodes = new Map<string, HTMLElement>();
+const attachmentNode = (message: ChatMessage & { attachment: ChatAttachment }): HTMLElement => {
+  const cached = attachmentNodes.get(message.id);
+  if (cached) return cached;
+  const node = createAttachmentNode(message.attachment);
+  attachmentNodes.set(message.id, node);
+  return node;
+};
+
 const buildNode = (message: ChatMessage): HTMLElement => {
   const bubble = document.createElement('div');
   bubble.className = `lety-msg ${message.role}`;
-  bubble.textContent = message.text;
+  if (message.attachment) {
+    // A file the agent sent (LET-3251): the file itself, with its caption under it.
+    bubble.classList.add('has-attachment');
+    bubble.append(attachmentNode({ ...message, attachment: message.attachment }));
+    if (message.text) {
+      const caption = document.createElement('div');
+      caption.className = 'lety-caption';
+      caption.textContent = message.text;
+      bubble.append(caption);
+    }
+  } else {
+    bubble.textContent = message.text;
+  }
   if (message.status === 'sending') bubble.classList.add('sending');
   if (message.status !== 'failed') return bubble;
 
@@ -194,6 +293,8 @@ const render = () => {
   if (!els.messages) return;
   const messages = [...(welcome ? [welcome] : []), ...history, ...live];
   els.messages.replaceChildren(...messages.map(buildNode));
+  const shown = new Set(messages.map((message) => message.id));
+  for (const id of attachmentNodes.keys()) if (!shown.has(id)) attachmentNodes.delete(id);
   els.messages.scrollTop = els.messages.scrollHeight;
 };
 
@@ -205,10 +306,11 @@ const appendMessage = (message: ChatMessage) => {
 const applyHistory = (items: unknown[]) => {
   const next: ChatMessage[] = [];
   for (const item of items) {
-    const text = extractText(item);
-    if (!text) continue;
+    const attachment = extractAttachment(item);
+    const text = visibleText(extractText(item), attachment);
+    if (!text && !attachment) continue;
     const role = roleFromType((item as Record<string, unknown>)?.type);
-    next.push({ id: genId(), role, text });
+    next.push({ id: genId(), role, text, ...(attachment ? { attachment } : {}) });
   }
 
   const visitorTexts = next.filter((m) => m.role === 'user').map((m) => m.text);
@@ -257,13 +359,19 @@ const deliver = (message: ChatMessage) => {
 };
 
 const handleIncoming = (payload: unknown, fallbackRole: ChatRole) => {
-  const text = extractText(payload);
-  if (!text) return;
+  const attachment = extractAttachment(payload);
+  const text = visibleText(extractText(payload), attachment);
+  if (!text && !attachment) return;
   const role =
     payload && typeof payload === 'object'
       ? roleFromType((payload as Record<string, unknown>).type)
       : fallbackRole;
-  appendMessage({ id: genId(), role: role === 'user' ? 'agent' : role, text });
+  appendMessage({
+    id: genId(),
+    role: role === 'user' ? 'agent' : role,
+    text,
+    ...(attachment ? { attachment } : {}),
+  });
 
   if (config?.soundEnabled) playNotificationSound();
   if (!visible && mode === 'bubble') parent.postMessage({ type: 'lety:notify' }, PARENT);
