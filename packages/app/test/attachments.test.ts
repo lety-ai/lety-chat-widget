@@ -73,6 +73,16 @@ describe('extractAttachment', () => {
     assert.equal(extractAttachment(fileMessage({ attachmentType: 'image' })), undefined);
   });
 
+  // Signed links are always https; an http one would be mixed content in the https iframe.
+  it('ignores a plain http link', () => {
+    assert.equal(
+      extractAttachment(
+        fileMessage({ attachmentType: 'image', attachmentUrl: 'http://files.lety.ai/1.png' }),
+      ),
+      undefined,
+    );
+  });
+
   it('names the file after the message when the metadata has no name', () => {
     const attachment = extractAttachment(
       fileMessage({ attachmentType: 'document', attachmentUrl: 'https://x.test/a.pdf' }),

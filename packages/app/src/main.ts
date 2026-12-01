@@ -2,6 +2,7 @@ import { io, Socket } from 'socket.io-client';
 
 import { API_BASE, createSession, fetchConfig, resolveEmbedOrigin } from './api';
 import { extractAttachment, visibleText } from './attachments';
+import { messageIdOf } from './message-id';
 import { playNotificationSound } from './sound';
 import {
   Bootstrap,
@@ -206,6 +207,25 @@ const icon = (className: string, svg: string): HTMLSpanElement => {
   return span;
 };
 
+// The newest signed link of each file's media, for when the one it loaded expires.
+const latestUrls = new WeakMap<HTMLElement, string>();
+const retryWithLatestUrl = (media: HTMLImageElement | HTMLMediaElement) => {
+  media.addEventListener('error', () => {
+    const latest = latestUrls.get(media);
+    if (latest && media.src !== latest) media.src = latest;
+  });
+};
+
+const refreshAttachmentNode = (node: HTMLElement, url: string) => {
+  if (node instanceof HTMLAnchorElement) node.href = url;
+  const media = node instanceof HTMLMediaElement ? node : node.querySelector('img');
+  if (!media) return;
+  latestUrls.set(media, url);
+  const failed =
+    media instanceof HTMLImageElement ? media.complete && !media.naturalWidth : media.error;
+  if (failed) media.src = url;
+};
+
 const createAttachmentNode = (attachment: ChatAttachment): HTMLElement => {
   if (attachment.type === 'image') {
     const link = document.createElement('a');
@@ -215,9 +235,10 @@ const createAttachmentNode = (attachment: ChatAttachment): HTMLElement => {
     link.rel = 'noopener noreferrer';
     const image = document.createElement('img');
     image.src = attachment.url;
-    image.alt = attachment.name;
+    image.alt = attachment.name || 'Image';
     // The bubble grows once the image loads: keep the newest message in view.
     image.addEventListener('load', scrollToEnd);
+    retryWithLatestUrl(image);
     link.append(image);
     return link;
   }
@@ -227,6 +248,8 @@ const createAttachmentNode = (attachment: ChatAttachment): HTMLElement => {
     media.src = attachment.url;
     media.controls = true;
     media.preload = 'metadata';
+    media.setAttribute('aria-label', attachment.name || attachment.type);
+    retryWithLatestUrl(media);
     if (media instanceof HTMLVideoElement) {
       media.playsInline = true;
       media.addEventListener('loadedmetadata', scrollToEnd);
@@ -238,10 +261,10 @@ const createAttachmentNode = (attachment: ChatAttachment): HTMLElement => {
   link.href = attachment.url;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.title = attachment.name;
+  link.title = attachment.name || 'File';
   const name = document.createElement('span');
   name.className = 'lety-doc-name';
-  name.textContent = attachment.name;
+  name.textContent = attachment.name || 'File';
   link.append(icon('lety-doc-icon', FILE_ICON), name, icon('lety-doc-action', DOWNLOAD_ICON));
   return link;
 };
@@ -249,12 +272,21 @@ const createAttachmentNode = (attachment: ChatAttachment): HTMLElement => {
 // Every render rebuilds the list: each message keeps its file's node, so a video
 // playing when a new message arrives goes on playing instead of starting over. By
 // message, not by link: the same file sent twice can carry the same signed link.
-const attachmentNodes = new Map<string, HTMLElement>();
+// The history comes again on every reconnect with freshly signed links: the node
+// stays, its links move to the new one and its media switches only if it fails.
+const attachmentNodes = new Map<string, { node: HTMLElement; url: string }>();
 const attachmentNode = (message: ChatMessage & { attachment: ChatAttachment }): HTMLElement => {
+  const { url } = message.attachment;
   const cached = attachmentNodes.get(message.id);
-  if (cached) return cached;
+  if (cached) {
+    if (cached.url !== url) {
+      refreshAttachmentNode(cached.node, url);
+      cached.url = url;
+    }
+    return cached.node;
+  }
   const node = createAttachmentNode(message.attachment);
-  attachmentNodes.set(message.id, node);
+  attachmentNodes.set(message.id, { node, url });
   return node;
 };
 
@@ -305,12 +337,15 @@ const appendMessage = (message: ChatMessage) => {
 
 const applyHistory = (items: unknown[]) => {
   const next: ChatMessage[] = [];
+  const taken = new Set<string>();
   for (const item of items) {
     const attachment = extractAttachment(item);
     const text = visibleText(extractText(item), attachment);
     if (!text && !attachment) continue;
     const role = roleFromType((item as Record<string, unknown>)?.type);
-    next.push({ id: genId(), role, text, ...(attachment ? { attachment } : {}) });
+    const id = messageIdOf(item, taken, genId);
+    taken.add(id);
+    next.push({ id, role, text, ...(attachment ? { attachment } : {}) });
   }
 
   const visitorTexts = next.filter((m) => m.role === 'user').map((m) => m.text);
@@ -366,8 +401,9 @@ const handleIncoming = (payload: unknown, fallbackRole: ChatRole) => {
     payload && typeof payload === 'object'
       ? roleFromType((payload as Record<string, unknown>).type)
       : fallbackRole;
+  const taken = new Set([...(welcome ? [welcome] : []), ...history, ...live].map((m) => m.id));
   appendMessage({
-    id: genId(),
+    id: messageIdOf(payload, taken, genId),
     role: role === 'user' ? 'agent' : role,
     text,
     ...(attachment ? { attachment } : {}),
@@ -444,6 +480,8 @@ const bootInline = async () => {
 
 const bootBubble = () => {
   window.addEventListener('message', (event: MessageEvent) => {
+    // Only the loader, in the embedding page, talks to the app: no other frame on it.
+    if (event.source !== window.parent) return;
     const data = event.data as { type?: string } & Partial<Bootstrap> & { open?: boolean };
     if (!data?.type) return;
     if (data.type === 'lety:bootstrap' && data.config && data.token && data.apiBase) {

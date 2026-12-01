@@ -13,12 +13,12 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined => {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
 };
 
-/** Only a web link ever reaches an href or a src. */
+/** Only an https link ever reaches an href or a src: signed links always are. */
 const webUrl = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined;
+    return url.protocol === 'https:' ? url.href : undefined;
   } catch {
     return undefined;
   }
