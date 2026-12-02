@@ -4,7 +4,7 @@
   "private": true,
   "description": "Lety embeddable chat widget: loader script, iframe chat app, and React component package",
   "engines": {
-    "node": ">=22",
+    "node": ">=22.18",
     "pnpm": ">=10.12.1"
   },
   "packageManager": "pnpm@10.26.0",

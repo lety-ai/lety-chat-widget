@@ -26,11 +26,22 @@ export type ChatRole = 'user' | 'agent' | 'system';
 
 export type MessageStatus = 'sending' | 'sent' | 'failed';
 
+export type AttachmentKind = 'image' | 'video' | 'audio' | 'document';
+
+/** A file in the conversation, with a signed link (LET-3251). */
+export interface ChatAttachment {
+  type: AttachmentKind;
+  url: string;
+  name: string;
+  mimeType?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
   text: string;
   status?: MessageStatus;
+  attachment?: ChatAttachment;
 }
 
 export interface MessageAck {
