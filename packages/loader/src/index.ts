@@ -267,8 +267,17 @@ function render(
   const iframe = document.createElement('iframe');
   iframe.className = 'lety-panel';
   iframe.title = config.assistantName || 'Chat';
-  iframe.allow = 'autoplay';
-  iframe.sandbox.add('allow-scripts', 'allow-same-origin', 'allow-forms', 'allow-popups');
+  iframe.allow = 'autoplay; fullscreen';
+  // Downloads and popups that leave the sandbox: the files the agent sends open
+  // or download from their signed link (LET-3251). Without them a document did nothing.
+  iframe.sandbox.add(
+    'allow-scripts',
+    'allow-same-origin',
+    'allow-forms',
+    'allow-popups',
+    'allow-popups-to-escape-sandbox',
+    'allow-downloads',
+  );
   iframe.src = `${appOrigin}/?widgetId=${encodeURIComponent(widgetId)}&mode=bubble`;
 
   const bubble = document.createElement('button');
